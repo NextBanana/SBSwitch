@@ -1,0 +1,232 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 32-bit is mandatory: the Creative COM library CtSndCr.dll is 32-bit and
+  # cannot be loaded from a 64-bit process.
+  BUILD_TARGET: i686-pc-windows-msvc
+
+jobs:
+  check:
+    name: Lint
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          rustup target add $env:BUILD_TARGET
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.BUILD_TARGET }}
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --target $env:BUILD_TARGET --all-targets -- -D warnings
+
+  build:
+    name: MSVC build (32-bit)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add $env:BUILD_TARGET
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.BUILD_TARGET }}
+
+      - name: Verify fork state
+        shell: pwsh
+        run: |
+          # The most common setup mistake: the sbz-switch branch was taken
+          # from 'master' instead of tag v4.1.0. Master uses the crates
+          # 'windows' and 'tracing' and does not match SBSwitch - the build then
+          # fails with dozens of baffling errors deep inside the dependency.
+          # This check says what to do instead.
+          cargo fetch --target $env:BUILD_TARGET
+
+          $checkouts = Join-Path $env:USERPROFILE ".cargo\git\checkouts"
+          $lib = Get-ChildItem -Path $checkouts -Filter "lib.rs" -Recurse -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -like "*sbz-switch*" } | Select-Object -First 1
+
+          # Two markers: src/hresult.rs only exists in the v4.1.0 state, and no
+          # source file may reference the crates 'windows' or 'tracing'. The
+          # second marker also catches a partial upload where only some of the
+          # files were replaced.
+          $fremd = @()
+          if ($lib) {
+            $fremd = Get-ChildItem -Path $lib.DirectoryName -Filter "*.rs" -Recurse -ErrorAction SilentlyContinue |
+                     Select-String -Pattern "windows::Win32|windows::core|use tracing" -List |
+                     ForEach-Object { $_.Path }
+          }
+
+          if (-not $lib) {
+            Write-Host "sbz-switch checkout not found - check skipped."
+          } elseif ((Test-Path (Join-Path $lib.DirectoryName "hresult.rs")) -and $fremd.Count -eq 0) {
+            Write-Host "Fork state OK: v4.1.0 base detected."
+          } else {
+            if ($fremd.Count -gt 0) {
+              Write-Host "Files still carrying master code:"
+              $fremd | ForEach-Object { Write-Host "  $_" }
+              Write-Host ""
+            }
+            Write-Host "::error::The sbz-switch fork does not consistently carry the v4.1.0 state."
+            Write-Host "The 'sbswitch' branch still contains code from 'master'. Master uses"
+            Write-Host "the crates 'windows' and 'tracing' instead of 'winapi' and 'slog' and"
+            Write-Host "cannot be compiled together with SBSwitch."
+            Write-Host ""
+            Write-Host "Fix: upload the COMPLETE contents of sbz-switch-fork-complete.zip"
+            Write-Host "into the 'sbswitch' branch - all 35 files, not just a few. That"
+            Write-Host "overwrites every file coming from 'master'."
+            Write-Host "Step by step: BUILD-MSVC.md, section 'Repair'."
+            exit 1
+          }
+
+      - name: Keep build paths out of the binary
+        shell: pwsh
+        run: |
+          # Rust embeds the source path of every crate into the binary, for
+          # panic messages among other things. For dependencies those paths are
+          # absolute and point into CARGO_HOME - on a local build that is
+          # C:\Users\<name>\.cargo\..., i.e. the user name would ship with
+          # every published .exe. --remap-path-prefix rewrites them.
+          #
+          # The paths are appended to .cargo/config.toml as TOML literal strings
+          # (single quotes), which need no escaping for backslashes and tolerate
+          # spaces - unlike the RUSTFLAGS environment variable, which is split
+          # on whitespace.
+          $workspace = (Get-Location).Path
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+
+          $lines = @(
+            "",
+            "[build]",
+            "rustflags = [",
+            "    '--remap-path-prefix=$workspace=sbswitch',",
+            "    '--remap-path-prefix=$cargoHome=cargo',",
+            "]"
+          )
+          Add-Content -Path ".cargo/config.toml" -Value $lines
+
+          Write-Host "Workspace  -> sbswitch"
+          Write-Host "CARGO_HOME -> cargo"
+
+      - name: Build
+        run: cargo build --release --target $env:BUILD_TARGET
+
+      - name: Verify output
+        shell: pwsh
+        run: |
+          $exe = "target/$env:BUILD_TARGET/release/sbswitch.exe"
+          if (-not (Test-Path $exe)) { throw "Build output missing: $exe" }
+
+          # --- Read the PE header: architecture and subsystem ---
+          $fs = [IO.File]::OpenRead($exe)
+          try {
+            $br = New-Object IO.BinaryReader($fs)
+            $fs.Position = 0x3C
+            $peOffset = $br.ReadInt32()
+            $fs.Position = $peOffset + 4
+            $machine = $br.ReadUInt16()
+            # COFF header is 20 bytes, Subsystem sits 68 bytes into the optional header
+            $fs.Position = $peOffset + 4 + 20 + 68
+            $subsystem = $br.ReadUInt16()
+          } finally { $fs.Dispose() }
+
+          if ($machine -ne 0x14C) {
+            $hex = '{0:X}' -f $machine
+            throw "Wrong architecture: 0x$hex instead of 0x14C (i386). The Creative COM DLL needs a 32-bit process."
+          }
+          if ($subsystem -ne 2) {
+            throw "Wrong subsystem: $subsystem instead of 2 (GUI). A console window would pop up."
+          }
+
+          # --- Check the embedded resources ---
+          $vi = (Get-Item $exe).VersionInfo
+          if ([string]::IsNullOrWhiteSpace($vi.FileVersion)) {
+            throw "Version block missing - build.rs did not find rc.exe. An .exe without resources is not published."
+          }
+
+          # No absolute build path may remain in the binary.
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          $leaks = [regex]::Matches($text, '[A-Za-z]:\\[A-Za-z0-9_\\.\-]{6,}') |
+                   ForEach-Object { $_.Value } |
+                   Where-Object { $_ -match '\\Users\\|\\cargo\\|\\a\\' } |
+                   Select-Object -Unique
+          if ($leaks) {
+            Write-Host "Build paths found in the binary:"
+            $leaks | ForEach-Object { Write-Host "  $_" }
+            throw "The binary still contains absolute build paths - the remap step did not take effect."
+          }
+
+          Write-Host "Build paths  : none"
+          Write-Host "Architecture : i386 (0x14C)"
+          Write-Host "Subsystem    : GUI"
+          Write-Host "Version      : $($vi.FileVersion)"
+          Write-Host "Product      : $($vi.ProductName)"
+          Write-Host "Size         : $([math]::Round((Get-Item $exe).Length / 1KB)) KB"
+
+      - name: Assemble package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/$env:BUILD_TARGET/release/sbswitch.exe" dist/
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE dist/
+          # Cargo.lock travels with the artifact. Without a local Rust
+          # installation it can be uploaded into the repository from there once
+          # - only then is the exact commit of the sbz-switch fork pinned and
+          # the build reproducible.
+          Copy-Item Cargo.lock dist/
+          $hash = (Get-FileHash dist/sbswitch.exe -Algorithm SHA256).Hash
+          "$hash  sbswitch.exe" | Out-File dist/sbswitch.exe.sha256 -Encoding ascii
+          Write-Host "SHA256: $hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbswitch-windows-x86
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sbswitch-windows-x86
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/sbswitch.exe
+            dist/sbswitch.exe.sha256
+          generate_release_notes: true
+          body: |
+            32-bit MSVC build of SBSwitch.
+
+            The `.exe` is not code-signed, so SmartScreen will show
+            "Windows protected your PC" on first launch — *More info* >
+            *Run anyway* starts it. The SHA256 sum is attached for comparison.
