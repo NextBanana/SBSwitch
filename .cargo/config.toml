@@ -1,0 +1,6 @@
+# This file is only needed to cross-compile a Windows .exe from Linux with
+# mingw-w64 (target i686-pc-windows-gnu). When building on Windows with
+# i686-pc-windows-msvc the section is ignored, so it can safely stay here.
+[target.i686-pc-windows-gnu]
+linker = "i686-w64-mingw32-gcc"
+ar = "i686-w64-mingw32-ar"
