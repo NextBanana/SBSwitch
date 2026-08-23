@@ -1,0 +1,56 @@
+[package]
+name = "sbswitch"
+version = "0.1.0"
+edition = "2021"
+description = "Tray tool for switching a Creative Sound Blaster Z-series card between speakers and headphones"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NextBanana/SBSwitch"
+build = "build.rs"
+
+[dependencies]
+# Talks to the Creative SoundCore COM interface directly (no UI clicking).
+#
+# This is our own fork of mdonoughe/sbz-switch, branched at v4.1.0. It puts the
+# dependencies of that project's command line program behind a feature and
+# replaces a regex call - which saves roughly 780 KB of binary size here and
+# removes two RUSTSEC advisories from the dependency graph. FORK.md in the fork
+# spells out what was changed. Cargo.lock pins the exact commit.
+sbz-switch = { git = "https://github.com/NextBanana/sbz-switch.git", branch = "sbswitch" }
+slog = "2"
+indexmap = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.5"
+
+# Features SBSwitch itself needs. The workaround for the features sbz-switch
+# 4.1.0 forgot to declare is gone - the fork declares them itself now.
+[dependencies.winapi]
+version = "0.3"
+features = [
+    "basetsd",
+    "combaseapi",
+    "objbase",
+    "consoleapi",
+    "fileapi",
+    "processenv",
+    "wincon",
+    "errhandlingapi",
+    "impl-default",
+    "libloaderapi",
+    "minwindef",
+    "processthreadsapi",
+    "shellapi",
+    "windef",
+    "winerror",
+    "winreg",
+    "winuser",
+]
+
+[profile.release]
+# Note: the profile option `trim-paths` would be the natural way to keep build
+# paths out of the binary, but it is not stable yet. The workflow uses
+# --remap-path-prefix instead; see .github/workflows/build.yml.
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

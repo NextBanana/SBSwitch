@@ -1,0 +1,14 @@
+SBSwitch
+Copyright (c) 2026 the SBSwitch contributors
+
+This program builds on sbz-switch:
+
+    sbz-switch — https://github.com/mdonoughe/sbz-switch
+    Copyright (c) 2017 The sbz-switch Developers
+    Licensed under MIT or Apache-2.0
+
+sbz-switch provides access to the SoundCore COM interface of the Creative
+drivers and is used as a library (see Cargo.toml). SBSwitch depends on a fork
+of it (see Cargo.toml for the repository URL), branch "sbswitch", which
+decouples the library from the dependencies of its command line program. The
+licence texts in LICENSE-MIT and LICENSE-APACHE cover both projects.

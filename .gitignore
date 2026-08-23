@@ -1,0 +1,11 @@
+# Build output
+/target
+
+# Cargo.lock belongs in the repository for a binary crate and is NOT ignored.
+# It pins the exact commit of the sbz-switch fork and makes builds
+# reproducible. It is created by the first "cargo build" and should be
+# committed afterwards.
+
+# Created on first start, does not belong in the repository
+sbswitch.toml
+/dist
