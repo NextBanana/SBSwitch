@@ -1,11 +1,25 @@
 name: build
 
+# Every push to main is linted and built. If the version in Cargo.toml has no
+# release yet, the run also publishes one: tag v<version> with sbswitch.exe and
+# its SHA256 sum. Raising the version (Cargo.toml and assets/sbswitch.manifest)
+# is all it takes to ship - no matter whether the change arrives as a merged
+# pull request or as a direct push. Pushes that leave the version alone only
+# build.
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+
+# Runs on main finish one after another, so two runs never race for the same
+# release. Pull request runs are replaced by newer pushes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -164,6 +178,15 @@ jobs:
             throw "Version block missing - build.rs did not find rc.exe. An .exe without resources is not published."
           }
 
+          # build.rs takes the version block from Cargo.toml; the manifest
+          # carries its own copy that has to match.
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+                    Select-Object -First 1).Matches[0].Groups[1].Value
+          $manifest = Get-Content assets/sbswitch.manifest -Raw
+          if ($manifest -notmatch "version=`"$([regex]::Escape("$cargo.0"))`"") {
+            throw "Cargo.toml says $cargo, but assets/sbswitch.manifest does not carry version=`"$cargo.0`". Raise the version in both files."
+          }
+
           # No absolute build path may remain in the binary.
           $bytes = [IO.File]::ReadAllBytes($exe)
           $text = [Text.Encoding]::ASCII.GetString($bytes)
@@ -207,26 +230,81 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [check, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
+        with:
+          # all tags, plus the history for the change check below
+          fetch-depth: 0
+
+      - name: Check whether this version is new
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^\[package\]/ {p=1; next} /^\[/ {p=0} p && /^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::No version found in Cargo.toml"
+            exit 1
+          fi
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          # Early releases were tagged without the leading "v" - both count.
+          existing=""
+          for t in "$tag" "$version"; do
+            if git rev-parse -q --verify "refs/tags/$t" >/dev/null; then
+              existing="$t"
+              break
+            fi
+          done
+
+          if [ -z "$existing" ]; then
+            echo "Version $version has no release yet - publishing $tag."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          changed=$(git diff --name-only "$existing" HEAD -- src assets build.rs Cargo.toml Cargo.lock .cargo)
+          if [ -n "$changed" ]; then
+            echo "Changed since $existing:"
+            printf '%s\n' "$changed" | sed 's/^/  /'
+            echo "::warning title=No release::Files that go into sbswitch.exe changed since $existing, but the version is still $version. Raise it in Cargo.toml and assets/sbswitch.manifest to publish a release."
+          else
+            echo "Version $version is already released as $existing - nothing to publish."
+          fi
+
+      - name: Download build
+        if: steps.version.outputs.publish == 'true'
+        uses: actions/download-artifact@v8
         with:
           name: sbswitch-windows-x86
           path: dist
 
-      - uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            dist/sbswitch.exe
-            dist/sbswitch.exe.sha256
-          generate_release_notes: true
-          body: |
-            32-bit MSVC build of SBSwitch.
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          32-bit MSVC build of SBSwitch.
 
-            The `.exe` is not code-signed, so SmartScreen will show
-            "Windows protected your PC" on first launch — *More info* >
-            *Run anyway* starts it. The SHA256 sum is attached for comparison.
+          The `.exe` is not code-signed, so SmartScreen will show
+          "Windows protected your PC" on first launch — *More info* >
+          *Run anyway* starts it. The SHA256 sum is attached for comparison.
+          EOF
+          gh release create "$TAG" dist/sbswitch.exe dist/sbswitch.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "SBSwitch $VERSION" \
+            --notes-file notes.md \
+            --generate-notes
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"

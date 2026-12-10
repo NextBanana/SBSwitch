@@ -238,7 +238,7 @@ the right → branch `main` → **Run workflow**.
 |---|---|---|
 | `check` | `cargo fmt --check` and Clippy with `-D warnings` | ~1–2 min |
 | `build` | MSVC build for `i686-pc-windows-msvc`, checks, SHA256 | ~3–5 min |
-| `release` | only on a tag: create the release | ~10 s |
+| `release` | only on `main`: publish a release if the version is new | ~10 s |
 
 The first run takes longest because all dependencies are compiled. After that
 the cache kicks in.
@@ -280,22 +280,24 @@ Only repeat this when you deliberately update dependencies or change the fork.
 
 ---
 
-## Step 5: Publish a release
+## Step 5: Releases happen on their own
 
-<https://github.com/NextBanana/SBSwitch/releases/new>
+You do not create releases by hand. Every push to `main` — a direct commit or a
+merged pull request — runs the workflow, and if the version in `Cargo.toml` has
+no release yet, the `release` job publishes one: tag `v<version>`, title
+`SBSwitch <version>`, with `sbswitch.exe` and the SHA256 sum attached. Pushes
+that keep the version (README edits, for example) only build.
 
-- Click **Choose a tag**, type `v0.1.0`, then pick
-  **Create new tag: v0.1.0 on publish**
-- **Release title**: `SBSwitch 0.1.0`
-- **Publish release**
+To ship a new version, raise it in two files with the change (in the browser:
+open the file → pencil icon → edit → commit):
 
-The new tag triggers the workflow again. Once it finishes, `sbswitch.exe` and
-the SHA256 sum are attached to the release automatically. So for a few minutes
-the release sits there without files — that is normal.
+- `Cargo.toml`: `version = "0.1.2"` — `build.rs` derives the version block of
+  the `.exe` from it
+- `assets/sbswitch.manifest`: `version="0.1.2.0"`
 
-To bump the version number, change `version` in `Cargo.toml` beforehand (in the
-browser: open the file → pencil icon → edit → commit). `build.rs` derives the
-version block of the `.exe` from it, so the tag and `Cargo.toml` should agree.
+If the two disagree, the **Verify output** step stops the run before anything
+is published. If program files changed but the version did not, the run stays
+green and shows a yellow *No release* warning instead.
 
 ---
 
@@ -368,7 +370,7 @@ The `.github` folder was left out during the upload. Add it via `Add file` →
 Almost always formatting. The log shows exactly which places `cargo fmt --check`
 objects to, with line numbers; fix them in the browser and commit again.
 
-**`softprops/action-gh-release` fails with `403`**
+**The `Publish release` step fails with `403`**
 The repository lacks write permission for Actions:
 **Settings** → **Actions** → **General** → *Workflow permissions* →
 **Read and write permissions** → **Save**.
