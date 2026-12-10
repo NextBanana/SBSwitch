@@ -4,7 +4,7 @@
   <assemblyIdentity
       type="win32"
       name="SBSwitch"
-      version="0.1.0.0"
+      version="0.1.1.0"
       processorArchitecture="*"/>
 
   <!-- Explicitly do not request elevated rights. SBSwitch only writes under

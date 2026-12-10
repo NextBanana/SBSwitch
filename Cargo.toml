@@ -1,6 +1,6 @@
 [package]
 name = "sbswitch"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Tray tool for switching a Creative Sound Blaster Z-series card between speakers and headphones"
 license = "MIT OR Apache-2.0"
@@ -19,7 +19,7 @@ sbz-switch = { git = "https://github.com/NextBanana/sbz-switch.git", branch = "s
 slog = "2"
 indexmap = "1"
 serde = { version = "1", features = ["derive"] }
-toml = "0.5"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 # Features SBSwitch itself needs. The workaround for the features sbz-switch
 # 4.1.0 forgot to declare is gone - the fork declares them itself now.
