@@ -18,7 +18,7 @@ jobs:
     name: Lint
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up toolchain
         run: |
@@ -40,7 +40,7 @@ jobs:
     name: MSVC build (32-bit)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up toolchain
         run: |
@@ -199,7 +199,7 @@ jobs:
           "$hash  sbswitch.exe" | Out-File dist/sbswitch.exe.sha256 -Encoding ascii
           Write-Host "SHA256: $hash"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbswitch-windows-x86
           path: dist/
@@ -213,12 +213,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sbswitch-windows-x86
           path: dist
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/sbswitch.exe
